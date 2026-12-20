@@ -11,6 +11,7 @@ from typing import Optional, Union
 
 from gi.repository import Adw, Gio, Gtk
 
+from .icons import ensure_bundled_icons
 from .locations import Location
 from .settings import get_settings
 from .view import FileManagerView
@@ -64,6 +65,7 @@ class FileManagerWindow(Adw.ApplicationWindow):
         menu_button.set_tooltip_text(_("Main Menu"))
         menu_button.set_primary(True)
         header.pack_end(menu_button)
+        header.pack_end(self._build_pane_switch())
         header.pack_end(self.view.operations_button)
 
         toolbar_view = Adw.ToolbarView()
@@ -77,6 +79,42 @@ class FileManagerWindow(Adw.ApplicationWindow):
         application.set_accels_for_action("win.close", ["<primary>w"])
         self.connect("close-request", self._on_close_request)
         self._closing = False
+
+    def _build_pane_switch(self) -> Gtk.Widget:
+        """One pane or two, kept in step with F3 and the panes' view menus."""
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        box.add_css_class("linked")
+        # A small gap from the operations button next to it.
+        box.set_margin_start(6)
+        ensure_bundled_icons()
+        one = Gtk.ToggleButton(icon_name="view-single-pane-symbolic")
+        one.set_tooltip_text(_("One Pane"))
+        two = Gtk.ToggleButton(icon_name="view-dual-symbolic")
+        two.set_tooltip_text(_("Two Panes (F3)"))
+        two.set_group(one)
+        box.append(one)
+        box.append(two)
+        action = self.view.actions.lookup_action("dual-pane")
+        self._pane_switch_syncing = False
+
+        def _sync(*_args) -> None:
+            self._pane_switch_syncing = True
+            try:
+                (two if action.get_state().get_boolean() else one).set_active(True)
+            finally:
+                self._pane_switch_syncing = False
+
+        def _toggled(button: Gtk.ToggleButton, want_two: bool) -> None:
+            if self._pane_switch_syncing or not button.get_active():
+                return
+            if action.get_state().get_boolean() != want_two:
+                action.activate(None)
+
+        one.connect("toggled", _toggled, False)
+        two.connect("toggled", _toggled, True)
+        action.connect("notify::state", _sync)
+        _sync()
+        return box
 
     def _on_title_changed(self, _view, title: str, subtitle: str) -> None:
         self._title.set_title(title)

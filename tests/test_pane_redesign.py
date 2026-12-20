@@ -1,0 +1,251 @@
+"""The pane as sshPilot's file manager now has it: path bar with favorites,
+search in folder, the two-faced bottom bar, the arrows between the panes, a
+compact toolbar for narrow panes, and the operations list.
+
+Needs a display (e.g. ``xvfb-run``). Local only, except the Access column
+test, which also needs ``MFATFM_TEST_SFTP_HOST``.
+"""
+
+import os
+import time
+
+import pytest
+
+HAS_DISPLAY = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+SFTP_HOST = os.environ.get("MFATFM_TEST_SFTP_HOST")
+
+pytestmark = pytest.mark.skipif(not HAS_DISPLAY, reason="needs a display")
+
+
+def _spin(predicate, timeout=15.0):
+    from gi.repository import GLib
+
+    context = GLib.MainContext.default()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        while context.pending():
+            context.iteration(False)
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _pump(seconds=0.3):
+    _spin(lambda: False, timeout=seconds)
+
+
+@pytest.fixture
+def ui(tmp_path):
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gtk
+
+    from mfatfm import FileManagerView, Settings, use_settings
+
+    Adw.init()
+    settings = Settings(persist=False)
+    use_settings(settings)
+    left = tmp_path / "left"
+    right = tmp_path / "right"
+    for folder in (left, right):
+        folder.mkdir()
+    (left / "alpha.txt").write_text("a" * 100)
+    (left / "beta.txt").write_text("b" * 50)
+    (left / "sub").mkdir()
+
+    window = Gtk.Window()
+    window.set_default_size(1600, 700)
+    view = FileManagerView(left=str(left), right=str(right), askpass=None)
+    window.set_child(view)
+    window.present()
+    assert _spin(lambda: view.left_pane.current_path == str(left)
+                 and view.right_pane.current_path == str(right))
+    try:
+        yield view, left, right, settings
+    finally:
+        view.shutdown()
+        window.destroy()
+
+
+def _select(pane, *names):
+    pane._selection_model.unselect_all()
+    for index, entry in enumerate(pane._entries):
+        if entry.name in names:
+            pane._selection_model.select_item(index, False)
+
+
+def test_bottom_bar_has_two_faces(ui):
+    view, _left, _right, _settings = ui
+    pane = view.left_pane
+    buttons = pane._action_buttons
+    assert pane._status_label.get_visible()
+    assert "3 items" in pane._status_label.get_text()
+    assert "free" in pane._status_label.get_text()
+    assert buttons["new_folder"].get_visible()
+    assert not buttons["copy"].get_visible()
+
+    _select(pane, "alpha.txt", "beta.txt")
+    _pump()
+    assert not pane._status_label.get_visible()
+    assert pane._selection_label.get_text().startswith("2 selected")
+    for name in ("copy", "cut", "delete", "clear_selection"):
+        assert buttons[name].get_visible(), name
+    assert not buttons["rename"].get_visible()  # two items
+    assert not buttons["new_folder"].get_visible()
+
+    buttons["clear_selection"].emit("clicked")
+    _pump()
+    assert pane.get_selected_entries() == []
+    assert pane._status_label.get_visible()
+
+
+def test_arrow_sends_selection_to_other_pane(ui):
+    view, left, right, _settings = ui
+    arrow = view._arrow_buttons["left"]
+    assert not arrow.get_sensitive()
+    _select(view.left_pane, "alpha.txt")
+    _pump()
+    assert arrow.get_sensitive()
+    assert arrow.get_tooltip_text() == f"Copy to {right}"
+    arrow.emit("clicked")
+    assert _spin(lambda: (right / "alpha.txt").exists())
+    assert (left / "alpha.txt").exists()  # copied, not moved
+    assert _spin(lambda: any(e.name == "alpha.txt" for e in view.right_pane._entries))
+
+
+def test_arrow_off_when_both_panes_show_one_folder(ui):
+    view, left, _right, _settings = ui
+    view.open_location(str(left), view.right_pane)
+    assert _spin(lambda: view.right_pane.current_path == str(left))
+    _select(view.left_pane, "alpha.txt")
+    _pump()
+    assert view.left_pane.transfer_action() is None
+    assert not view._arrow_buttons["left"].get_sensitive()
+
+
+def test_search_narrows_and_ends_in_another_folder(ui):
+    view, left, _right, _settings = ui
+    pane = view.left_pane
+    pane._shortcut_search()
+    assert pane.toolbar.is_searching()
+    pane.toolbar.search_entry.set_text("alp")
+    assert _spin(lambda: [e.name for e in pane._entries] == ["alpha.txt"])
+    assert "1 match" in pane._status_label.get_text()
+
+    view.open_location(str(left / "sub"), pane)
+    assert _spin(lambda: pane.current_path == str(left / "sub"))
+    assert not pane.toolbar.is_searching()
+    assert pane._name_filter == ""
+
+
+def test_path_bar_buttons_favorites_and_recent(ui):
+    view, left, _right, settings = ui
+    pane = view.left_pane
+    bar = pane.toolbar.path_bar
+    crumbs = []
+    child = bar._crumbs.get_first_child()
+    while child is not None:
+        if hasattr(child, "get_label") and child.get_label():
+            crumbs.append(child.get_label())
+        child = child.get_next_sibling()
+    assert crumbs[-1] == "left"
+
+    # The current folder's button opens the field instead of reloading.
+    last = bar._crumbs.get_last_child()
+    last.emit("clicked")
+    assert bar.is_editing()
+    bar.end_edit()
+    assert not bar.is_editing()
+
+    assert not bar._favorite
+    bar.star_button.emit("clicked")
+    assert bar._favorite
+    stored = settings.get("locations")["favorites"]["local"]
+    assert stored == [str(left)]
+
+    view.open_location(str(left / "sub"), pane)
+    assert _spin(lambda: pane.current_path == str(left / "sub"))
+    assert not bar._favorite
+    pane._flush_recent()
+    kinds = pane._location_suggestions("")
+    assert ("favorite", str(left), True) in kinds
+    # The folder shown is not offered as a recent one.
+    assert all(path != str(left / "sub") for _kind, path, _r in kinds)
+    assert pane._location_suggestions("zzz-nothing") == []
+
+
+def test_narrow_panes_get_a_compact_toolbar(ui):
+    view, _left, _right, _settings = ui
+    window = view.get_root()
+    toolbar = view.left_pane.toolbar
+    view.set_dual_pane(False)
+    assert _spin(lambda: not toolbar.is_compact() and toolbar.get_width() >= 760)
+    assert toolbar.search_button.get_visible()
+    assert toolbar.controls.refresh_button.get_visible()
+    assert toolbar.location_button._label.get_visible()
+
+    view.set_dual_pane(True)
+    window.set_default_size(1000, 700)
+    assert _spin(lambda: toolbar.is_compact())
+    assert not toolbar.search_button.get_visible()
+    assert not toolbar.controls.refresh_button.get_visible()
+    assert toolbar.controls.up_button.get_visible()
+    assert not toolbar.location_button._label.get_visible()
+
+
+def test_operations_list_keeps_finished_until_cleared():
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    from mfatfm.operations import Operation, OperationsButton
+
+    button = OperationsButton()
+    quick = Operation("quick", 1)
+    button.add(quick)
+    quick.finish(Operation.DONE)
+    # Over before it was worth a row: gone without a trace.
+    assert button.operations == [] and not button.get_visible()
+
+    slow = Operation("slow", 1)
+    slow.started -= 5
+    retried = []
+    slow.retry = lambda: retried.append(True)
+    button.add(slow)
+    assert button.get_visible()
+    slow.finish(Operation.FAILED, "boom")
+    assert button.operations == [slow]
+    assert button._status_icon.get_icon_name() == "dialog-warning-symbolic"
+    row = button._rows[0]
+    assert row._retry.get_visible()
+    button.retry(row)
+    assert retried == [True] and button.operations == []
+
+    done = Operation("done", 1)
+    done.started -= 5
+    button.add(done)
+    done.finish(Operation.DONE)
+    assert button.operations == [done]
+    button.clear_finished()
+    assert button.operations == [] and not button.get_visible()
+    button.shutdown()
+
+
+@pytest.mark.skipif(not SFTP_HOST, reason="needs MFATFM_TEST_SFTP_HOST")
+def test_server_pane_shows_access_and_connection(ui):
+    view, _left, _right, _settings = ui
+    pane = view.right_pane
+    view.set_dual_pane(False)
+    view.open_location(f"sftp://{SFTP_HOST}/etc", view.left_pane)
+    pane = view.left_pane
+    assert _spin(lambda: pane.current_path == "/etc" and pane._entries, timeout=30)
+    assert _spin(lambda: not pane.toolbar.is_compact())
+    assert pane._list_columns["access"].get_visible()
+    assert pane.toolbar.location_button._dot.get_visible()
+    assert "connected as" in pane._status_label.get_text()
+    view.open_location("~", pane)
+    assert _spin(lambda: not pane.backend.is_remote and pane.current_path)
+    assert not pane._list_columns["access"].get_visible()
+    assert not pane.toolbar.location_button._dot.get_visible()

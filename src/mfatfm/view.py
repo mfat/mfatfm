@@ -218,7 +218,15 @@ class FileManagerView(Gtk.Box):
             pane.connect("directory-shown", self._on_directory_shown)
             self._states[pane] = _PaneState()
         panes.set_start_child(self._left)
-        panes.set_end_child(self._right)
+        # Between the panes: one button sends the left selection across,
+        # the other the right one.
+        self._transfer_arrows = self._build_transfer_arrows()
+        right_side = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        right_side.append(self._transfer_arrows)
+        self._right.set_hexpand(True)
+        right_side.append(self._right)
+        self._right_side = right_side
+        panes.set_end_child(right_side)
         # Double-clicking the divider evens the two panes out.
         self._last_handle_press = 0
         controllers = panes.observe_controllers()
@@ -326,6 +334,7 @@ class FileManagerView(Gtk.Box):
     def _on_directory_shown(self, pane: FilePane, path: str) -> None:
         if pane is self._active:
             self._update_title()
+        self.sync_transfer_arrows()
         self.emit("location-changed", pane.side, pane.backend.location_uri(path))
 
     # -- window actions ----------------------------------------------------
@@ -374,6 +383,9 @@ class FileManagerView(Gtk.Box):
             # Keep showing what the user was working on.
             self._swap_panes()
         self._right.set_visible(enabled)
+        # The paned gives the whole width to the left pane only when its end
+        # child (the arrows and the right pane) is hidden as a whole.
+        self._right_side.set_visible(enabled)
         for pane in (self._left, self._right):
             pane.set_across_visible(enabled)
         if not enabled:
@@ -472,6 +484,110 @@ class FileManagerView(Gtk.Box):
             self._last_handle_press = 0
         else:
             self._last_handle_press = now
+
+    # -- the arrows between the panes ----------------------------------
+
+    def _build_transfer_arrows(self) -> Gtk.Widget:
+        """The strip between the panes: the two arrow buttons in its middle,
+        and, everywhere else in it, a handle that resizes the panes (the
+        paned's own handle is the hairline at its left edge, which is not
+        where anyone reaches for it)."""
+        strip = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        strip.add_css_class("fm-transfer-arrows")
+        strip.set_vexpand(True)
+        strip.set_cursor_from_name("col-resize")
+        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        column.set_valign(Gtk.Align.CENTER)
+        column.set_vexpand(True)
+        column.set_margin_start(2)
+        column.set_margin_end(2)
+        self._arrow_buttons: Dict[str, Gtk.Button] = {}
+        for side, icon in (("left", "go-next-symbolic"), ("right", "go-previous-symbolic")):
+            button = Gtk.Button.new_from_icon_name(icon)
+            button.add_css_class("circular")
+            button.set_sensitive(False)
+            button.set_cursor_from_name("default")
+            button.connect("clicked", lambda _b, s=side: self._on_transfer_arrow(s))
+            column.append(button)
+            self._arrow_buttons[side] = button
+        strip.append(column)
+
+        drag = Gtk.GestureDrag()
+        drag.set_button(Gdk.BUTTON_PRIMARY)
+        drag.connect("drag-begin", self._on_arrow_strip_drag_begin)
+        drag.connect("drag-update", self._on_arrow_strip_drag_update)
+        strip.add_controller(drag)
+        self._arrow_strip_press_time = 0
+        self._arrow_strip_drag_origin: Optional[int] = None
+        self._arrow_strip_drag_start_x: Optional[float] = None
+        return strip
+
+    def _strip_x_in_panes(self, x: float, y: float) -> Optional[float]:
+        """A point of the arrow strip in the paned's coordinates. The strip
+        moves with the divider while it is dragged, so offsets measured in
+        its own coordinates jump back after every move; the paned stays put."""
+        from gi.repository import Graphene
+
+        ok, point = self._transfer_arrows.compute_point(self._paned, Graphene.Point().init(x, y))
+        return point.x if ok else None
+
+    def _on_arrow_strip_drag_begin(self, gesture: Gtk.GestureDrag, x: float, y: float) -> None:
+        panes = self._paned
+        self._arrow_strip_drag_origin = panes.get_position()
+        self._arrow_strip_drag_start_x = self._strip_x_in_panes(x, y)
+        # A double-click evens the panes out, as on the paned's own handle.
+        now = gesture.get_current_event_time()
+        double_click_time = Gtk.Settings.get_default().get_property("gtk-double-click-time")
+        last = self._arrow_strip_press_time
+        if last and 0 <= now - last <= double_click_time:
+            self._arrow_strip_press_time = 0
+            self._arrow_strip_drag_origin = None
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            self._split_ratio = 0.5
+            self._apply_split()
+            return
+        self._arrow_strip_press_time = now
+
+    def _on_arrow_strip_drag_update(self, gesture: Gtk.GestureDrag, offset_x: float, offset_y: float) -> None:
+        origin = self._arrow_strip_drag_origin
+        start_x = self._arrow_strip_drag_start_x
+        if origin is None or start_x is None:
+            return
+        ok, begin_x, begin_y = gesture.get_start_point()
+        if not ok:
+            return
+        now_x = self._strip_x_in_panes(begin_x + offset_x, begin_y + offset_y)
+        if now_x is None:
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        moved = now_x - start_x
+        if self._paned.get_direction() == Gtk.TextDirection.RTL:
+            moved = -moved
+        position = max(0, int(round(origin + moved)))
+        if position != self._paned.get_position():
+            self._paned.set_position(position)
+
+    def _on_transfer_arrow(self, side: str) -> None:
+        pane = self._left if side == "left" else self._right
+        action = pane.transfer_action()
+        if action is not None:
+            self._set_active(pane)
+            action[1]()
+
+    def sync_transfer_arrows(self) -> None:
+        """Each arrow sends its pane's selection to the other pane: enabled,
+        with where it goes as its tooltip ("Upload to bastion"), while that
+        pane has a selection that can go across."""
+        buttons = self.__dict__.get("_arrow_buttons") or {}
+        for side, arrow in buttons.items():
+            pane = self._left if side == "left" else self._right
+            action = pane.transfer_action()
+            text = action[0] if action is not None else ""
+            arrow.set_sensitive(action is not None)
+            arrow.set_tooltip_text(text or None)
+            arrow.update_property(
+                [Gtk.AccessibleProperty.LABEL], [text or _("Send Selection to Other Pane")]
+            )
 
     def _other(self, pane: FilePane) -> FilePane:
         return self._right if pane is self._left else self._left
@@ -1196,6 +1312,13 @@ class FileManagerView(Gtk.Box):
                 )
             )
 
+        self._check_and_run_transfer(src, dst, src_dir, dst_dir, items, move=move)
+
+    def _check_and_run_transfer(
+        self, src: Backend, dst: Backend, src_dir: str, dst_dir: str, items: List[TransferItem], *, move: bool
+    ) -> None:
+        """Ask about items that exist at the destination, then copy."""
+
         def _checked(conflicts, error) -> None:
             if error is not None:
                 present_error_alert(self, _("Could not prepare the copy: {error}").format(error=_error_text(error)))
@@ -1209,7 +1332,13 @@ class FileManagerView(Gtk.Box):
                 move=move,
             ))
 
-        run_async(lambda: existing_destinations(dst, items), _checked)
+        def _check():
+            for backend in (src, dst):
+                if backend.is_remote and not backend.connected:
+                    self._connect_blocking(backend)
+            return existing_destinations(dst, items)
+
+        run_async(_check, _checked)
 
     def _ask_conflicts(self, conflicts: List[TransferItem], total: int, proceed: Callable[[bool], None]) -> None:
         count = len(conflicts)
@@ -1266,6 +1395,11 @@ class FileManagerView(Gtk.Box):
             return
         title, icon = self._transfer_title(src, dst, items, dst_dir, move)
         operation = Operation(title, len(items), icon)
+        # Retry: the same items to the same place. A retried move copies
+        # only (the first attempt may have moved some already).
+        operation.retry = lambda: self._check_and_run_transfer(
+            src, dst, src_dir, dst_dir, items, move=False
+        )
         self._operations.add(operation)
         self._hold(src, dst)
 
@@ -1679,6 +1813,7 @@ class FileManagerView(Gtk.Box):
             return
         self._closing = True
         self.cancel_operations()
+        self._operations.shutdown()
         for event in self._pending_prompts:
             event.set()
         for state in self._states.values():

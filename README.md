@@ -12,17 +12,29 @@ certificates all work as they do in a terminal.
 
 ## Features
 
-- Two panes side by side (F3 switches to one pane). Each pane shows this
-  computer or a server.
+- Two panes side by side (F3, or the switch in the header bar, shows one).
+  Each pane shows this computer or a server.
+- A path bar of folder buttons; click the current folder, or press Ctrl+L,
+  to type a location. The star keeps a folder as a favorite, and while you
+  type, the favorite and recent folders of that computer or server are
+  offered.
+- Search in Folder (Ctrl+F) narrows the listing by name.
+- The bar under each pane says how many items the folder holds and how
+  much space is free (or who you are connected as); with a selection, how
+  much is selected, with copy, cut, rename and delete.
+- Narrow panes get a compact toolbar. Server panes show an Access
+  (permissions) column.
 - List and grid views with Nautilus-style zoom, sorting, type-ahead,
   rubber-band selection and keyboard shortcuts.
 - Copy and move in any direction: within your computer, to or from a server,
   within one server (the copy happens on the server), or between two
-  servers. Drag and drop between the panes, F6 / Shift+F6, or copy and
-  paste.
-- Copies and deletions run in the background. A header-bar popover shows
-  progress, speed and time left, and can cancel them. Cancelling removes
-  any partly copied file.
+  servers. The arrows between the panes send the selection across (their
+  tooltip says where), or drag and drop between the panes, F6 / Shift+F6,
+  or copy and paste.
+- Copies and deletions run in the background. A ring in the header bar
+  fills as they progress; its list shows speed and time left, can cancel
+  them, and keeps finished ones until cleared, with Retry for a failed
+  copy. Cancelling removes any partly copied file.
 - Asks before replacing existing items (replace, skip existing, or cancel).
 - Delete moves local items to the Trash. Shift+Delete deletes permanently,
   after asking.
@@ -77,6 +89,7 @@ GTK bookmarks and recent servers.
 | One or two panes | F3 |
 | Swap panes / same folder in both | Ctrl+U / Ctrl+Shift+U |
 | Location bar | Ctrl+L |
+| Search in folder | Ctrl+F |
 | Back, forward, parent, home | Alt+Left, Alt+Right, Alt+Up (Backspace), Alt+Home |
 | Reload | F5, Ctrl+R |
 | Hidden files | Ctrl+H |

@@ -42,3 +42,21 @@ def icon_button(icon_name: str, tooltip: str = ""):
     if tooltip:
         button.set_tooltip_text(tooltip)
     return button
+
+
+_icon_path_added = False
+
+
+def ensure_bundled_icons() -> None:
+    """Let the icon theme find the few icons mfatfm ships itself."""
+    global _icon_path_added
+    if _icon_path_added:
+        return
+    from gi.repository import Gdk, Gtk
+
+    display = Gdk.Display.get_default()
+    if display is None:
+        return
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "icons")
+    Gtk.IconTheme.get_for_display(display).add_search_path(folder)
+    _icon_path_added = True
