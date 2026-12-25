@@ -249,3 +249,46 @@ def test_server_pane_shows_access_and_connection(ui):
     assert _spin(lambda: not pane.backend.is_remote and pane.current_path)
     assert not pane._list_columns["access"].get_visible()
     assert not pane.toolbar.location_button._dot.get_visible()
+
+
+def test_new_pane_asks_for_no_more_room_than_it_needs(ui):
+    """Opening in a narrow place: a full toolbar at first would push what is
+    beside it away for a moment."""
+    from gi.repository import Gtk
+    from mfatfm import FileManagerView
+
+    _view, left, _right, settings = ui
+    settings.set("dual_pane", False)
+    view = FileManagerView(left=str(left), askpass=None)
+    at_first = view.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+    window = Gtk.Window(default_width=600, default_height=500, child=view)
+    window.present()
+    try:
+        toolbar = view.left_pane.toolbar
+        assert _spin(lambda: toolbar.get_width() > 0 and view.left_pane._entries)
+        _pump()
+        assert toolbar.is_compact()
+        settled = view.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+        print("minimum width at first", at_first, "settled", settled)
+        assert at_first <= settled
+    finally:
+        view.shutdown()
+        window.destroy()
+
+
+def test_first_width_decides_without_the_gap(ui):
+    """Between the two limits a new toolbar is full; one that was compact
+    stays compact."""
+    from mfatfm.pane_controls import COMPACT_ABOVE, COMPACT_BELOW, PaneToolbar
+
+    between = (COMPACT_BELOW + COMPACT_ABOVE) // 2
+    new = PaneToolbar()
+    assert new.is_compact() and not new.search_button.get_visible()
+    new._on_width(0)   # not laid out yet
+    new._on_width(between)
+    assert _spin(lambda: not new.is_compact()) and new.search_button.get_visible()
+    new._on_width(COMPACT_BELOW - 1)
+    assert _spin(new.is_compact)
+    new._on_width(between)
+    _pump(0.1)
+    assert new.is_compact()
