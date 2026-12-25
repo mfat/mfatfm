@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlsplit
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from .backends import Backend, LocalBackend
+from .closed_menu import detach_closed_menu
 from .common import FileEntry
 from .format_utils import _human_time, _item_count_text, format_size, safe_display_text
 from .icon_levels import (
@@ -2230,8 +2231,7 @@ class FilePane(Gtk.Box):
             # A newer menu may have opened meanwhile; it owns the flag.
             if self._menu_popover is None:
                 self._menu_for_background = False
-            if popover.get_parent() is not None:
-                popover.unparent()
+            detach_closed_menu(popover)
             return False
 
         GLib.idle_add(_cleanup)
