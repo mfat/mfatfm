@@ -292,3 +292,16 @@ def test_first_width_decides_without_the_gap(ui):
     new._on_width(between)
     _pump(0.1)
     assert new.is_compact()
+
+
+def test_very_narrow_pane_gives_the_date_up_for_the_names(ui):
+    view, _left, _right, _settings = ui
+    pane = view.left_pane
+    date = pane._list_columns["modified"]
+    view.set_dual_pane(False)   # wide enough also where the display is small
+    view.get_root().set_default_size(800, 700)
+    assert _spin(lambda: date.get_visible() and pane.toolbar.get_width() >= 520)
+    view.set_dual_pane(True)
+    assert _spin(lambda: not date.get_visible() and pane.toolbar.get_width() < 520)
+    view.set_dual_pane(False)
+    assert _spin(date.get_visible)

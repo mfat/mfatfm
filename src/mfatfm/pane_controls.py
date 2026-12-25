@@ -566,6 +566,9 @@ class LocationButton(Gtk.MenuButton):
 # bar about 80 px.
 COMPACT_BELOW = 720
 COMPACT_ABOVE = 760
+# Below this one the pane is so narrow that the date would leave the names
+# next to no room.
+NARROW_BELOW = 520
 
 
 class PaneToolbar(Gtk.Box):
@@ -582,6 +585,8 @@ class PaneToolbar(Gtk.Box):
         "view-changed": (GObject.SignalFlags.RUN_LAST, None, (str,)),
         "zoom-changed": (GObject.SignalFlags.RUN_LAST, None, (int,)),
         "compact-changed": (GObject.SignalFlags.RUN_LAST, None, (bool,)),
+        # Narrower still: the pane hides the Modified column.
+        "narrow-changed": (GObject.SignalFlags.RUN_LAST, None, (bool,)),
     }
 
     def __init__(self):
@@ -591,6 +596,7 @@ class PaneToolbar(Gtk.Box):
         # what was beside it was pushed away and came back.
         self._compact = True
         self._width_known = False
+        self._narrow = True
         self._compact_pending = None
         self._compact_widgets: list = []
 
@@ -696,11 +702,21 @@ class PaneToolbar(Gtk.Box):
         # The gap between the two limits is for a toolbar already laid out.
         hold = self._compact and self._width_known
         self._width_known = True
+        if (width < NARROW_BELOW) != self._narrow:
+            self._narrow = not self._narrow
+            GLib.idle_add(self._tell_narrow)
         want = width < (COMPACT_ABOVE if hold else COMPACT_BELOW)
         if want != self._compact and self._compact_pending != want:
             # Not while allocating: changing what is shown queues a resize.
             self._compact_pending = want
             GLib.idle_add(self._apply_compact_idle)
+
+    def is_narrow(self) -> bool:
+        return self._narrow
+
+    def _tell_narrow(self) -> bool:
+        self.emit("narrow-changed", self._narrow)
+        return False
 
     def _apply_compact_idle(self) -> bool:
         want, self._compact_pending = self._compact_pending, None

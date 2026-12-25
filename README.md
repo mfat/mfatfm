@@ -22,7 +22,8 @@ certificates all work as they do in a terminal.
 - The bar under each pane says how many items the folder holds and how
   much space is free (or who you are connected as); with a selection, how
   much is selected, with copy, cut, rename and delete.
-- Narrow panes get a compact toolbar. Server panes show an Access
+- Narrow panes get a compact toolbar, and very narrow ones leave out the
+  Modified column so that names stay readable. Server panes show an Access
   (permissions) column.
 - List and grid views with Nautilus-style zoom, sorting, type-ahead,
   rubber-band selection and keyboard shortcuts.

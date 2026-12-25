@@ -727,6 +727,9 @@ class FilePane(Gtk.Box):
         )
         # A narrow pane's compact toolbar hides the Access column too.
         self.toolbar.connect("compact-changed", lambda *_a: self._sync_access_column())
+        # A very narrow one the Modified column: the names need the room.
+        self.toolbar.connect("narrow-changed", lambda _t, narrow:
+                             self._list_columns["modified"].set_visible(not narrow))
         path_bar = self.toolbar.path_bar
         path_bar.connect("location-chosen", lambda _bar, path: self.emit("path-changed", path))
         path_bar.connect("favorite-toggled", lambda *_a: self._on_favorite_toggled())
@@ -1210,6 +1213,7 @@ class FilePane(Gtk.Box):
             "access": access_column,
         }
         access_column.set_visible(False)
+        self._list_columns["modified"].set_visible(not self.toolbar.is_narrow())
 
         sorter = column_view.get_sorter()
         if sorter is not None:
