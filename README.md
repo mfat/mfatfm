@@ -135,6 +135,9 @@ The host can supply the SFTP side itself:
   `prompt_handler(backend, prompt, kind)`; it runs on a worker thread and
   returns the password, `"yes"`/`"no"`, or `None` to refuse. By default the
   view shows its own dialogs.
+- **Open terminals itself.** Pass `open_terminal=lambda location: ...`. Open
+  in Terminal calls it with a `Location`, also for folders on a server
+  (`location.target`), where the item is otherwise left out.
 - **Use the backends directly.** `SftpBackend` and `LocalBackend` work
   without GTK (`list_dir`, `stat`, `upload`, `download`, `copy_file`, …).
   `view.get_connection(target)` returns the connection a pane is using.

@@ -312,3 +312,23 @@ def test_text_cursor_over_the_path_bars_free_space(ui):
     hit = view.left_pane.toolbar.path_bar._crumbs.get_next_sibling()
     assert hit.has_css_class("fm-pathbar-hit")
     assert hit.get_cursor() is not None and hit.get_cursor().get_name() == "text"
+
+
+def test_host_opens_terminals_also_for_servers(ui):
+    from mfatfm import FileManagerView, Location, SftpBackend, SftpTarget
+
+    plain, left, *_rest = ui
+    target = SftpTarget(host="example.invalid")
+    server = SftpBackend(target)
+    assert plain.can_open_terminal(plain.left_pane.backend) and not plain.can_open_terminal(server)
+
+    opened = []
+    view = FileManagerView(left=str(left), askpass=None, open_terminal=opened.append)
+    try:
+        assert view.can_open_terminal(server)
+        view._open_terminal(view.left_pane, str(left))
+        view.left_pane.backend = server
+        view._open_terminal(view.left_pane, "/srv")
+        assert opened == [Location(path=str(left)), Location(path="/srv", target=target)]
+    finally:
+        view.shutdown()

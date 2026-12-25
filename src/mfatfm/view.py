@@ -146,6 +146,9 @@ class FileManagerView(Gtk.Box):
         (on a worker thread). Default: dialogs on top of this view.
     :param askpass: the :class:`~mfatfm.askpass.AskpassServer` that carries
         those questions; ``None`` leaves ssh without one (prompts fail).
+    :param open_terminal: opens a terminal at a :class:`~mfatfm.Location`,
+        for the panes' Open in Terminal, which servers then have too.
+        Default: a terminal application, for this computer only.
     :param shortcuts: install the view's own keys (Ctrl+K, F3, F7, Ctrl+U).
 
     Signals: ``title-changed(title, subtitle)`` for the active pane's
@@ -167,12 +170,14 @@ class FileManagerView(Gtk.Box):
         connection_factory: Optional[ConnectionFactory] = None,
         prompt_handler: Optional[PromptHandler] = None,
         askpass=_DEFAULT,
+        open_terminal: Optional[Callable[[Location], None]] = None,
         shortcuts: bool = True,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._askpass: Optional[AskpassServer] = default_server() if askpass is _DEFAULT else askpass
         self._connection_factory = connection_factory
         self._prompt_handler = prompt_handler
+        self._terminal_opener = open_terminal
         self._local = LocalBackend()
         self._connections: Dict[str, Backend] = {}
         # Backends the host handed in: never closed by the view.
@@ -1780,7 +1785,16 @@ class FileManagerView(Gtk.Box):
             dialog = PropertiesDialog([folder], parent if path != "/" else "/", backend)
         dialog.present(self)
 
+    def can_open_terminal(self, backend: Backend) -> bool:
+        return not backend.is_remote or (
+            self._terminal_opener is not None and getattr(backend, "target", None) is not None
+        )
+
     def _open_terminal(self, pane: FilePane, path: str) -> None:
+        if self._terminal_opener is not None:
+            if path and self.can_open_terminal(pane.backend):
+                self._terminal_opener(Location(path=path, target=getattr(pane.backend, "target", None)))
+            return
         if pane.backend.is_remote or not path:
             return
         for program, args in _TERMINALS:

@@ -2127,7 +2127,8 @@ class FilePane(Gtk.Box):
                 _item(_("New File…"), "new_file"),
             )
             _section(
-                _item(_("Open in Terminal"), "open_terminal") if local else None,
+                _item(_("Open in Terminal"), "open_terminal")
+                if local or (self._view is not None and self._view.can_open_terminal(self.backend)) else None,
                 _item(_("Open in Default File Manager"), "open_in_files") if local else None,
             )
             _section(
