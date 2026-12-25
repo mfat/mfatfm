@@ -8,10 +8,10 @@ view, which does the actual filesystem work.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
+import shlex
 import weakref
 from gettext import gettext as _, ngettext
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
@@ -40,7 +40,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _TOAST_TEXT_LIMIT = 60
-_DRAG_FORMAT = "mfatfm_drag"
 
 # Every live pane by id(), so a drop can find the pane a drag came from,
 # also when it came from another window.
@@ -405,6 +404,19 @@ def _local_paths_from_uri_list(text: str) -> List[str]:
     return paths
 
 
+class DragItems(GObject.Object):
+    """What a pane's own drag carries to another pane, in this process: which
+    pane and folder the items came from, and their names."""
+
+    __gtype_name__ = "MfatfmDragItems"
+
+    def __init__(self, pane_id: int, path: str, names: List[str]) -> None:
+        super().__init__()
+        self.pane_id = pane_id
+        self.path = path
+        self.names = names
+
+
 class FilePane(Gtk.Box):
     """Represents a single pane in the manager."""
 
@@ -615,10 +627,10 @@ class FilePane(Gtk.Box):
         self._pane_card = pane_card
         self.append(pane_card)
 
-        # Drops: our own drags carry a JSON string; other apps send a file
-        # list (or a text/uri-list string).
+        # Drops: our own drags carry DragItems; other apps send a file list
+        # (or a text/uri-list string). In this order: ours have more than one.
         drop_target = Gtk.DropTarget.new(type=GObject.TYPE_NONE, actions=Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
-        drop_target.set_gtypes([GObject.TYPE_STRING, Gdk.FileList])
+        drop_target.set_gtypes([DragItems, Gdk.FileList, GObject.TYPE_STRING])
         drop_target.connect("drop", self._on_drop)
         drop_target.connect("enter", self._on_drop_enter)
         drop_target.connect("motion", self._on_drop_motion)
@@ -2929,31 +2941,26 @@ class FilePane(Gtk.Box):
             return None
 
         drag_entries = self._entries_for_drag_at_position(position)
-        # A JSON payload keeps arbitrary characters in names intact and
-        # tells the drop which pane (and folder) the items came from.
-        payload = {
-            "format": _DRAG_FORMAT,
-            "pane_id": id(self),
-            "path": self._current_path,
-            "names": [entry.name for entry in drag_entries],
-        }
-        providers = [
-            Gdk.ContentProvider.new_for_value(
-                json.dumps(payload, separators=(",", ":"), sort_keys=True)
-            )
-        ]
+        names = [entry.name for entry in drag_entries]
+        providers = [Gdk.ContentProvider.new_for_value(DragItems(id(self), self._current_path, names))]
+        paths = [self.path_for(entry) for entry in drag_entries]
         if not self._is_remote:
             # Other apps (Nautilus, editors, browsers) take local files.
-            files = [Gio.File.new_for_path(self.path_for(entry)) for entry in drag_entries]
+            files = [Gio.File.new_for_path(path) for path in paths]
             providers.append(
                 Gdk.ContentProvider.new_for_value(Gdk.FileList.new_from_list(files))
             )
+        else:
+            # Only their paths mean something elsewhere: in a terminal that is
+            # logged in there, say. Quoted for its shell where they need it.
+            text = "".join(shlex.quote(safe_display_text(path)) + " " for path in paths)
+            providers.append(Gdk.ContentProvider.new_for_value(text))
         return Gdk.ContentProvider.new_union(providers)
 
     def _on_drag_begin(self, drag_source: Gtk.DragSource, drag: Gdk.Drag) -> None:
         """Called when drag operation begins - set drag icon."""
         # Always set a custom icon. On macOS, string ContentProviders are
-        # otherwise previewed as the JSON payload text beside the cursor.
+        # otherwise previewed as their text beside the cursor.
         widget = drag_source.get_widget()
         if widget:
             paintable = Gtk.WidgetPaintable.new(widget)
@@ -3003,31 +3010,24 @@ class FilePane(Gtk.Box):
             window.drop_local_files(paths, self, destination, move=force_move)
             return True
 
-        if not isinstance(value, str):
-            return False
-        try:
-            payload = json.loads(value)
-        except ValueError:
-            payload = None
-        if not isinstance(payload, dict) or payload.get("format") != _DRAG_FORMAT:
+        if isinstance(value, str):
             paths = _local_paths_from_uri_list(value)
             if not paths:
                 return False
             window.drop_local_files(paths, self, destination, move=force_move)
             return True
 
-        try:
-            source_pane = _PANES.get(int(payload.get("pane_id")))
-        except (TypeError, ValueError):
-            source_pane = None
-        names = payload.get("names")
-        if source_pane is None or not isinstance(names, list):
+        if not isinstance(value, DragItems):
             return False
-        if payload.get("path") != source_pane._current_path:
+        source_pane = _PANES.get(value.pane_id)
+        names = value.names
+        if source_pane is None:
+            return False
+        if value.path != source_pane._current_path:
             self.show_toast(_("Dragged item is no longer available"))
             return False
         by_name = {entry.name: entry for entry in source_pane._cached_entries}
-        entries = [by_name[name] for name in names if isinstance(name, str) and name in by_name]
+        entries = [by_name[name] for name in names if name in by_name]
         if len(entries) != len(names):
             self.show_toast(_("Dragged item is no longer available"))
             return False

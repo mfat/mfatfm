@@ -332,3 +332,46 @@ def test_host_opens_terminals_also_for_servers(ui):
         assert opened == [Location(path=str(left)), Location(path="/srv", target=target)]
     finally:
         view.shutdown()
+
+
+def test_drag_offers_files_here_and_paths_on_a_server(ui, monkeypatch):
+    from gi.repository import Gdk, GObject, Gtk
+    from mfatfm import SftpBackend, SftpTarget
+    from mfatfm.pane import DragItems
+
+    view, *_rest = ui
+    pane = view.left_pane
+    label = Gtk.Label()
+    source = Gtk.DragSource()
+    label.add_controller(source)
+
+    def offered(*names):
+        _select(pane, *names)
+        label.drag_position = next(i for i, e in enumerate(pane._entries) if e.name == names[0])
+        values = []
+        real = Gdk.ContentProvider.new_for_value
+        with monkeypatch.context() as patch:
+            patch.setattr(Gdk.ContentProvider, "new_for_value", lambda v: values.append(v) or real(v))
+            formats = pane._on_drag_prepare(source, 0, 0).ref_formats()
+        assert formats.contain_gtype(DragItems)
+        return formats, values
+
+    formats, _values = offered("alpha.txt")
+    assert formats.contain_gtype(Gdk.FileList) and not formats.contain_gtype(GObject.TYPE_STRING)
+
+    pane.backend = SftpBackend(SftpTarget(host="example.invalid"))
+    pane._current_path = "/srv/web site"
+    formats, values = offered("alpha.txt", "beta.txt")
+    assert formats.contain_gtype(GObject.TYPE_STRING) and not formats.contain_gtype(Gdk.FileList)
+    assert values[1] == "'/srv/web site/alpha.txt' '/srv/web site/beta.txt' "
+
+
+def test_items_dropped_on_the_other_pane_go_there(ui):
+    from mfatfm.pane import DragItems
+
+    view, left, right, _settings = ui
+    source, target = view.left_pane, view.right_pane
+    items = DragItems(id(source), str(left), ["alpha.txt"])
+    assert target._on_drop(None, items, -1, -1)
+    assert _spin(lambda: (right / "alpha.txt").exists())
+    assert not target._on_drop(None, DragItems(1, str(left), ["beta.txt"]), -1, -1)
