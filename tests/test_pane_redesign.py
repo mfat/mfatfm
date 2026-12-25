@@ -305,3 +305,10 @@ def test_very_narrow_pane_gives_the_date_up_for_the_names(ui):
     assert _spin(lambda: not date.get_visible() and pane.toolbar.get_width() < 520)
     view.set_dual_pane(False)
     assert _spin(date.get_visible)
+
+
+def test_text_cursor_over_the_path_bars_free_space(ui):
+    view, *_rest = ui
+    hit = view.left_pane.toolbar.path_bar._crumbs.get_next_sibling()
+    assert hit.has_css_class("fm-pathbar-hit")
+    assert hit.get_cursor() is not None and hit.get_cursor().get_name() == "text"
