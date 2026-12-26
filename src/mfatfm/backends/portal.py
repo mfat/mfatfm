@@ -69,6 +69,9 @@ class PortalBackend(LocalBackend):
     """
 
     paths = posixpath
+    # The desktop's portal for it refuses files in folders given this way
+    # (xdg-desktop-portal 1.21): deleting asks, as it is for good.
+    can_trash = False
 
     def __init__(self, store: str) -> None:
         self._store = store
@@ -182,9 +185,6 @@ class PortalBackend(LocalBackend):
 
     def set_times(self, path: str, mtime: Optional[float]) -> None:
         super().set_times(self.ours(path), mtime)
-
-    def trash(self, path: str) -> None:
-        super().trash(self.ours(path))
 
     def copy_file(self, src: str, dst: str, callback=None) -> int:
         return super().copy_file(self.ours(src), self.ours(dst), callback)

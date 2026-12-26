@@ -82,7 +82,7 @@ GTK bookmarks and recent servers.
 
 On Windows it shows local files only: servers are not offered there yet. In a
 Flatpak it reaches the folders you choose for it with the desktop's folder
-chooser, and shows them by their real paths.
+chooser, and shows them by their real paths. Deleting is for good there.
 
 ## Keyboard shortcuts
 

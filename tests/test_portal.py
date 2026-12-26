@@ -47,6 +47,7 @@ def test_real_paths_outside(shared, tmp_path):
     backend.rename("/home/me/My Work/a.txt", "/home/me/My Work/new/b.txt")
     backend.copy_file("/home/me/My Work/new/b.txt", "/home/me/My Work/c.txt")
     assert (folder / "new" / "b.txt").read_text() == (folder / "c.txt").read_text() == "a"
+    assert not backend.can_trash
     backend.remove("/home/me/My Work/new")
     assert not (folder / "new").exists()
     assert backend.file_path("/home/me/My Work/c.txt") == str(folder / "c.txt")
