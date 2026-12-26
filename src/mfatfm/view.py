@@ -31,10 +31,10 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
 from .backends import Backend, NotShared, PortalBackend, local_backend, path_inside
-from .common import FileEntry, OperationCancelled
+from .common import FileEntry, OperationCancelled, local_name_problem, mark_as_downloaded, safe_extension
 from .connect_dialog import ConnectDialog
 from .format_utils import filename_extension_offset, safe_display_text
-from .askpass import AskpassServer, default_server
+from .askpass import AskpassServer, available as askpass_available, default_server
 from .keys import is_macos, keys, text as key_text
 from .locations import (
     Location,
@@ -150,8 +150,8 @@ class FileManagerView(Gtk.Box):
     :param open_terminal: opens a terminal at a :class:`~mfatfm.Location`,
         for the panes' Open in Terminal, which servers then have too.
         Default: a terminal application, for this computer only.
-    :param servers: offer servers, over ssh. Default: not on Windows, where
-        ssh cannot ask for a password through this yet.
+    :param servers: offer servers, over ssh. Default: if ssh can ask for a
+        password, for which Windows needs ``askpass.set_program``.
     :param shortcuts: install the view's own keys (Ctrl+K, F3, F7, Ctrl+U).
 
     Signals: ``title-changed(title, subtitle)`` for the active pane's
@@ -174,10 +174,12 @@ class FileManagerView(Gtk.Box):
         prompt_handler: Optional[PromptHandler] = None,
         askpass=_DEFAULT,
         open_terminal: Optional[Callable[[Location], None]] = None,
-        servers: bool = os.name != "nt",
+        servers: Optional[bool] = None,
         shortcuts: bool = True,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        if servers is None:
+            servers = askpass_available()
         self._servers = servers
         if askpass is _DEFAULT:
             askpass = default_server() if servers else None
@@ -1752,7 +1754,9 @@ class FileManagerView(Gtk.Box):
         cache_root = os.path.join(GLib.get_user_cache_dir(), "mfatfm", "open")
         os.makedirs(cache_root, exist_ok=True)
         local_dir = tempfile.mkdtemp(dir=cache_root)
-        local_path = os.path.join(local_dir, entry.name)
+        # A name that this computer cannot store has another one here.
+        name = entry.name if local_name_problem(entry.name) is None else "file" + safe_extension(entry.name)
+        local_path = os.path.join(local_dir, name)
         operation = Operation(_("Opening “{name}”").format(name=entry.name), 1, "document-open-symbolic")
         operation.progress.expect("item-0", entry.size)
         self._operations.add(operation)
@@ -1762,6 +1766,7 @@ class FileManagerView(Gtk.Box):
             operation.progress.start_item("item-0", entry.name)
             backend.download(remote_path, local_path, False, operation.progress.callback_for("item-0"))
             operation.progress.finish_item("item-0")
+            mark_as_downloaded(local_path)
             return os.stat(local_path).st_mtime
 
         def _done(mtime, error) -> None:

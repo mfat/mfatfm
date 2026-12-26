@@ -5,6 +5,13 @@ program named by ``SSH_ASKPASS``. We point it at a tiny helper script that
 forwards the prompt over a private Unix socket to this process, where the
 window shows a dialog and sends the answer back. The helper has no imports
 from this package, so it runs under any Python.
+
+On Windows OpenSSH needs a real program there: it starts a script through
+cmd.exe, which would run commands hidden in a server's prompt. The application
+brings one and names it with :func:`set_program`. It is given
+``MFATFM_ASKPASS_PORT``, on the loopback address, in place of the socket, and
+the token and context as below. It sends the same JSON with ``"plain": true``
+and gets ``ok``, a line feed, the answer and another, or nothing.
 """
 
 from __future__ import annotations
@@ -49,6 +56,20 @@ sys.stdout.write(reply.get("answer", "") + "\\n")
 """
 
 
+_program: Optional[str] = None
+
+
+def set_program(path: Optional[str]) -> None:
+    """The program for ``SSH_ASKPASS`` on Windows (see above), before the first view."""
+    global _program
+    _program = path
+
+
+def available() -> bool:
+    """Whether ssh can ask for a password through this."""
+    return os.name != "nt" or _program is not None
+
+
 def prompt_kind(prompt: str, hint: str = "") -> str:
     """How to ask: "confirm" for yes/no questions, "info" for notices."""
     hint = (hint or "").lower()
@@ -62,7 +83,25 @@ def prompt_kind(prompt: str, hint: str = "") -> str:
 class AskpassServer:
     """Listens for helper requests and routes each to its connection's handler."""
 
-    def __init__(self) -> None:
+    def __init__(self, program: Optional[str] = None) -> None:
+        self._token = secrets.token_hex(16)
+        self._handlers: Dict[str, PromptHandler] = {}
+        self._lock = threading.Lock()
+        self._closed = False
+        if program is not None:
+            self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            self._listener.bind(("127.0.0.1", 0))
+            self._dir = None
+            self._helper_path = program
+            self._where = {"MFATFM_ASKPASS_PORT": str(self._listener.getsockname()[1])}
+        else:
+            self._make_helper()
+        self._listener.listen(8)
+        threading.Thread(target=self._serve, name="askpass", daemon=True).start()
+
+    def _make_helper(self) -> None:
         self._dir = tempfile.mkdtemp(prefix="mfatfm-askpass-", dir=os.environ.get("XDG_RUNTIME_DIR"))
         os.chmod(self._dir, stat.S_IRWXU)
         self._socket_path = os.path.join(self._dir, "socket")
@@ -70,14 +109,9 @@ class AskpassServer:
         with open(self._helper_path, "w", encoding="utf-8") as handle:
             handle.write(f"#!{sys.executable}\n{_HELPER}")
         os.chmod(self._helper_path, stat.S_IRWXU)
-        self._token = secrets.token_hex(16)
-        self._handlers: Dict[str, PromptHandler] = {}
-        self._lock = threading.Lock()
         self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._listener.bind(self._socket_path)
-        self._listener.listen(8)
-        self._closed = False
-        threading.Thread(target=self._serve, name="askpass", daemon=True).start()
+        self._where = {"MFATFM_ASKPASS_SOCKET": self._socket_path}
 
     def register(self, handler: PromptHandler) -> Dict[str, str]:
         """Return the environment for one ssh process whose prompts go to *handler*."""
@@ -87,7 +121,7 @@ class AskpassServer:
         return {
             "SSH_ASKPASS": self._helper_path,
             "SSH_ASKPASS_REQUIRE": "force",
-            "MFATFM_ASKPASS_SOCKET": self._socket_path,
+            **self._where,
             "MFATFM_ASKPASS_TOKEN": self._token,
             "MFATFM_ASKPASS_CONTEXT": context,
         }
@@ -102,6 +136,8 @@ class AskpassServer:
             self._listener.close()
         except OSError:
             pass
+        if self._dir is None:
+            return
         for path in (self._socket_path, self._helper_path):
             try:
                 os.unlink(path)
@@ -136,9 +172,12 @@ class AskpassServer:
                         answer = handler(prompt, prompt_kind(prompt, str(request.get("hint", ""))))
                     except Exception:
                         logger.exception("Password prompt failed")
-            reply = {"ok": answer is not None, "answer": answer or ""}
+            if request.get("plain"):
+                reply = b"" if answer is None else f"ok\n{answer}\n".encode()
+            else:
+                reply = json.dumps({"ok": answer is not None, "answer": answer or ""}).encode() + b"\n"
             try:
-                conn.sendall(json.dumps(reply).encode() + b"\n")
+                conn.sendall(reply)
             except OSError:
                 pass
 
@@ -152,9 +191,11 @@ def default_server() -> Optional[AskpassServer]:
     global _default
     with _default_lock:
         if _default is None:
+            if not available():
+                return None
             try:
-                _default = AskpassServer()
-            except (OSError, AttributeError) as exc:   # Python on Windows has no such sockets
+                _default = AskpassServer(_program)
+            except OSError as exc:
                 logger.warning("Password prompts are unavailable: %s", exc)
                 return None
             import atexit

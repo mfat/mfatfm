@@ -80,7 +80,8 @@ or a `~/.ssh/config` alias into a pane's path bar. Or use **Connect to
 Server** (Ctrl+K), or a pane's location menu, which also lists your folders,
 GTK bookmarks and recent servers.
 
-On Windows it shows local files only: servers are not offered there yet. In a
+On Windows, servers need a small program that ssh asks for passwords with,
+which an application brings (`mfatfm.askpass.set_program`). In a
 Flatpak it reaches the folders you choose for it with the desktop's folder
 chooser, and shows them by their real paths. Deleting is for good there.
 

@@ -14,7 +14,7 @@ import logging
 from typing import Iterable, List, Sequence, Tuple
 
 from .backends import Backend, ProgressCallback, path_inside, stream_copy
-from .common import OperationCancelled
+from .common import OperationCancelled, local_name_problem
 from .format_utils import filename_extension_offset
 from .progress import OperationProgress
 
@@ -223,6 +223,10 @@ def run_transfer(
         progress.start_item(key, item.name)
         callback = progress.callback_for(key)
         try:
+            if src.is_remote and not dst.is_remote:
+                problem = local_name_problem(item.name)
+                if problem:
+                    raise OSError(errno.EINVAL, problem)
             if into_itself(src, dst, item):
                 raise OSError(errno.EINVAL, "Cannot copy a folder into itself", item.dst_path)
             if move and same_filesystem(src, dst):
