@@ -7,7 +7,7 @@ import shutil
 import stat as _stat
 from typing import BinaryIO, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
-from ..common import EntryStat, FileEntry
+from ..common import EntryStat, FileEntry, local_name_problem
 from .base import Backend, ProgressCallback
 
 _COPY_CHUNK = 1024 * 1024
@@ -116,7 +116,8 @@ class LocalBackend(Backend):
         return _entry_stat(st, is_symlink=_stat.S_ISLNK(st.st_mode))
 
     def exists_many(self, paths: Sequence[str]) -> List[bool]:
-        return [os.path.lexists(path) for path in paths]
+        # Windows says of names such as "nul" that they exist, in every folder.
+        return [local_name_problem(os.path.basename(path)) is None and os.path.lexists(path) for path in paths]
 
     def walk(self, top: str) -> Iterator[Tuple[str, List[str], List[str]]]:
         pending = [top]

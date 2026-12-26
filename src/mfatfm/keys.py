@@ -7,14 +7,15 @@ Mac), so it is replaced here before GTK sees it.
 from __future__ import annotations
 
 import re
+import sys
 
-from gi.repository import Gdk, GLib
+from gi.repository import Gdk
 
 _PRIMARY = re.compile("<primary>", re.IGNORECASE)
 
 
 def is_macos() -> bool:
-    return GLib.get_os_info("ID") == "macos"
+    return sys.platform == "darwin"
 
 
 def keys(trigger: str) -> str:
