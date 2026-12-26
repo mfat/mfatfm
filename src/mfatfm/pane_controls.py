@@ -9,6 +9,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from .icon_levels import _DEFAULT_LIST_LEVEL, _MAX_LIST_LEVEL, _MIN_ICON_LEVEL
 from .icons import icon_button, image
+from .keys import keys
 
 
 class PathEntry(Gtk.Entry):
@@ -37,6 +38,8 @@ class PathBar(Gtk.Box):
         # A folder was picked: a path button, a list row or Enter.
         "location-chosen": (GObject.SignalFlags.RUN_LAST, None, (str,)),
         "favorite-toggled": (GObject.SignalFlags.RUN_LAST, None, ()),
+        # Escape in the field: the keyboard is for the files again.
+        "edit-cancelled": (GObject.SignalFlags.RUN_LAST, None, ()),
         # A favorite's × in the list.
         "favorite-removed": (GObject.SignalFlags.RUN_LAST, None, (str,)),
     }
@@ -296,6 +299,7 @@ class PathBar(Gtk.Box):
     def _on_entry_key(self, _controller, keyval, _keycode, _state) -> bool:
         if keyval == Gdk.KEY_Escape:
             self.end_edit()
+            self.emit("edit-cancelled")
             return True
         if keyval in (Gdk.KEY_Down, Gdk.KEY_Up) and self._popover.get_visible():
             self._move_selection(1 if keyval == Gdk.KEY_Down else -1)
@@ -773,7 +777,7 @@ class PaneToolbar(Gtk.Box):
         hidden_item = Gio.MenuItem.new(_("Show Hidden Files"), "pane.show-hidden")
         hidden_item.set_attribute_value(
             "accel",
-            GLib.Variant.new_string("<Primary>h"),
+            GLib.Variant.new_string(keys("<Primary>h")),
         )
         hidden_section.append_item(hidden_item)
         menu_model.append_section(None, hidden_section)
@@ -781,13 +785,13 @@ class PaneToolbar(Gtk.Box):
         folder_section = Gio.Menu()
         # Also on the toolbar, until a narrow pane makes it compact.
         search_item = Gio.MenuItem.new(_("Search in Folder"), "pane.search")
-        search_item.set_attribute_value("accel", GLib.Variant.new_string("<Primary>f"))
+        search_item.set_attribute_value("accel", GLib.Variant.new_string(keys("<Primary>f")))
         folder_section.append_item(search_item)
         reload_item = Gio.MenuItem.new(_("Reload"), "pane.reload")
         reload_item.set_attribute_value("accel", GLib.Variant.new_string("F5"))
         folder_section.append_item(reload_item)
         new_folder = Gio.MenuItem.new(_("New Folder"), "pane.new_folder")
-        new_folder.set_attribute_value("accel", GLib.Variant.new_string("<Shift><Primary>n"))
+        new_folder.set_attribute_value("accel", GLib.Variant.new_string(keys("<Shift><Primary>n")))
         folder_section.append_item(new_folder)
         two_panes = Gio.MenuItem.new(_("Two Panes"), "fm.dual-pane")
         two_panes.set_attribute_value("accel", GLib.Variant.new_string("F3"))

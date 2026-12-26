@@ -82,6 +82,10 @@ GTK bookmarks and recent servers.
 
 ## Keyboard shortcuts
 
+Everything can be done without the mouse: the arrow keys and Enter go through
+the folders, letters jump to a name, Tab goes to the toolbar and back, and
+Escape in a field returns to the files. On a Mac, Ctrl is Command (⌘).
+
 | Action | Keys |
 |---|---|
 | Connect to server | Ctrl+K |

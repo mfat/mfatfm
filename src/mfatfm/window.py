@@ -12,6 +12,7 @@ from typing import Optional, Union
 from gi.repository import Adw, Gio, Gtk
 
 from .icons import ensure_bundled_icons
+from .keys import keys
 from .locations import Location
 from .settings import get_settings
 from .view import FileManagerView
@@ -76,7 +77,7 @@ class FileManagerWindow(Adw.ApplicationWindow):
         close = Gio.SimpleAction.new("close", None)
         close.connect("activate", lambda *_a: self.close())
         self.add_action(close)
-        application.set_accels_for_action("win.close", ["<primary>w"])
+        application.set_accels_for_action("win.close", [keys("<primary>w")])
         self.connect("close-request", self._on_close_request)
         self._closing = False
 

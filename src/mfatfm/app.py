@@ -16,6 +16,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
 from . import __version__  # noqa: E402
+from .keys import keys  # noqa: E402
 from .locations import Location, parse_location  # noqa: E402
 
 APP_ID = "io.github.mfat.mfatfm"
@@ -58,7 +59,7 @@ class MfatfmApplication(Adw.Application):
             action.connect("activate", callback)
             self.add_action(action)
             if accels:
-                self.set_accels_for_action(f"app.{name}", accels)
+                self.set_accels_for_action(f"app.{name}", [keys(accel) for accel in accels])
 
     def do_command_line(self, command_line: Gio.ApplicationCommandLine) -> int:
         options = command_line.get_options_dict().end().unpack()

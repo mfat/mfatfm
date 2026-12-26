@@ -31,6 +31,7 @@ from .icon_levels import (
     clamp_icon_level,
 )
 from .icons import icon_for_name, image
+from .keys import is_macos, keys, primary_mask
 from .pane_controls import PaneToolbar
 from .settings import get_settings
 
@@ -44,10 +45,6 @@ _TOAST_TEXT_LIMIT = 60
 # Every live pane by id(), so a drop can find the pane a drag came from,
 # also when it came from another window.
 _PANES: "weakref.WeakValueDictionary[int, FilePane]" = weakref.WeakValueDictionary()
-
-
-def _is_macos() -> bool:
-    return GLib.get_os_info("ID") == "macos"
 
 
 def toast_overflows(text: str) -> bool:
@@ -485,6 +482,7 @@ class FilePane(Gtk.Box):
         list_scrolled = Gtk.ScrolledWindow()
         list_scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         list_scrolled.set_child(list_view)
+        list_scrolled.set_focusable(False)   # nothing to do with the keyboard there
 
         grid_factory = Gtk.SignalListItemFactory()
         grid_factory.connect("setup", self._on_grid_setup)
@@ -498,6 +496,9 @@ class FilePane(Gtk.Box):
         grid_view.add_css_class("fm-grid-view")
         grid_view.set_enable_rubberband(True)
         grid_view.set_can_focus(True)  # Enable keyboard focus for typeahead
+        # The arrows go from item to item, Tab leaves the files.
+        for view in (list_view, grid_view):
+            view.set_tab_behavior(Gtk.ListTabBehavior.ITEM)
         self._grid_view = grid_view
         # Navigate on grid item activation (double click / Enter)
         grid_view.connect("activate", self._on_grid_activate)
@@ -506,6 +507,7 @@ class FilePane(Gtk.Box):
         grid_scrolled = Gtk.ScrolledWindow()
         grid_scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         grid_scrolled.set_child(grid_view)
+        grid_scrolled.set_focusable(False)
 
         # Ctrl/Cmd + wheel = zoom icons. Attach to each scrolled view so the
         # modifier+scroll combination is captured before the regular scroll
@@ -745,6 +747,7 @@ class FilePane(Gtk.Box):
                              self._list_columns["modified"].set_visible(not narrow))
         path_bar = self.toolbar.path_bar
         path_bar.connect("location-chosen", lambda _bar, path: self.emit("path-changed", path))
+        path_bar.connect("edit-cancelled", lambda _bar: self.focus_view())
         path_bar.connect("favorite-toggled", lambda *_a: self._on_favorite_toggled())
         path_bar.connect("favorite-removed", lambda _bar, path: self._set_favorite(path, False))
         path_bar.set_suggestion_provider(self._location_suggestions)
@@ -878,9 +881,16 @@ class FilePane(Gtk.Box):
             self.remove_css_class("fm-pane-active")
 
     def focus_view(self) -> None:
+        """The keyboard to the files, on an item so that the arrows go on."""
         view = self._visible_view()
-        if view is not None:
-            view.grab_focus()
+        if view is None:
+            return
+        view.grab_focus()   # as a whole if the folder is empty: its keys go on
+        root = view.get_root()
+        focus = root.get_focus() if root is not None else None
+        if self._entries and (focus is None or focus is view or not focus.is_ancestor(view)):
+            # One that never had the focus can take it as a whole, or not.
+            self._scroll_to_position(self._get_primary_selection_index() or 0)
 
     # -- callbacks ------------------------------------------------------
 
@@ -897,7 +907,7 @@ class FilePane(Gtk.Box):
         def add_trigger_string(trigger_str: str, handler: Callable[[], bool]) -> None:
             if not trigger_str:
                 return
-            trigger = Gtk.ShortcutTrigger.parse_string(trigger_str)
+            trigger = Gtk.ShortcutTrigger.parse_string(keys(trigger_str))
             add_shortcut(trigger, handler)
 
         add_trigger_string("<primary>l", self._shortcut_focus_path_entry)
@@ -927,7 +937,7 @@ class FilePane(Gtk.Box):
         add_trigger_string("<shift><primary>i", self._shortcut_invert_selection)
 
         # Nautilus's view keys (nautilus-files-view.c, nautilus-window-slot.c).
-        # <primary> is Command on macOS, where the keys that clash with
+        # <primary> is Command on macOS (keys.py), where the keys that clash with
         # system shortcuts (Cmd+H hides the app) use Finder's instead.
         add_shortcut(
             Gtk.KeyvalTrigger.new(Gdk.KEY_F2, Gdk.ModifierType(0)),
@@ -951,12 +961,14 @@ class FilePane(Gtk.Box):
         add_trigger_string("F6", lambda: self._shortcut_operation("copy-across"))
         add_trigger_string("<shift>F6", lambda: self._shortcut_operation("move-across"))
 
-        if _is_macos():
+        if is_macos():
             hidden = "<shift><primary>period|<shift><primary>greater"
             back, forward = "<primary>bracketleft|Back", "<primary>bracketright|Forward"
             up, down = "<primary>Up", "<primary>Down"
             # Mac keyboards label Backspace "delete"; Finder deletes with Cmd+it.
             add_trigger_string("<primary>BackSpace", self._shortcut_delete)
+            # GTK's own is Ctrl+A there.
+            add_trigger_string("<primary>a", self._shortcut_select_all)
         else:
             hidden = "<primary>h"
             back, forward = "<alt>Left|Back", "<alt>Right|Forward"
@@ -1004,6 +1016,10 @@ class FilePane(Gtk.Box):
         self._scroll_to_position(0)
         self.focus_view()
 
+    def _shortcut_select_all(self) -> bool:
+        self._selection_model.select_all()
+        return True
+
     def _shortcut_refresh(self) -> bool:
         self._on_refresh_clicked(None)
         return True
@@ -1050,6 +1066,8 @@ class FilePane(Gtk.Box):
 
     def _shortcut_view(self, view: str) -> bool:
         self.toolbar.set_view(view)
+        # Once the view has its items.
+        GLib.idle_add(lambda: (self.focus_view(), False)[1])
         return True
 
     def _shortcut_navigate(self, where: str) -> bool:
@@ -1599,11 +1617,7 @@ class FilePane(Gtk.Box):
         except Exception:
             state = Gdk.ModifierType(0)
 
-        if _is_macos():
-            primary = bool(state & Gdk.ModifierType.META_MASK)
-        else:
-            primary = bool(state & Gdk.ModifierType.CONTROL_MASK)
-        if not primary:
+        if not state & primary_mask():
             return False  # propagate; ScrolledWindow handles normal scrolling
 
         if dy > 0:
@@ -1619,6 +1633,9 @@ class FilePane(Gtk.Box):
     def _on_grid_setup(self, factory: Gtk.SignalListItemFactory, item):
         button = Gtk.Button()
         button.set_has_frame(False)
+        # The item around it has the keyboard: Enter there opens it, but here
+        # would only press the button.
+        button.set_focusable(False)
         button.add_css_class("fm-view-cell")
         content = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
@@ -1757,7 +1774,7 @@ class FilePane(Gtk.Box):
             state = Gdk.ModifierType(0)
 
         primary_mask = Gdk.ModifierType.CONTROL_MASK
-        if _is_macos():
+        if is_macos():
             primary_mask |= Gdk.ModifierType.META_MASK | Gdk.ModifierType.SUPER_MASK
 
         has_primary = bool(state & primary_mask)
@@ -1854,7 +1871,7 @@ class FilePane(Gtk.Box):
         """
         if keyval not in self._GRID_NAV_KEYS:
             return False
-        if state & Gdk.ModifierType.CONTROL_MASK:
+        if state & (Gdk.ModifierType.CONTROL_MASK | primary_mask()):
             return False
         if state & Gdk.ModifierType.SHIFT_MASK:
             if self._anchor_follows_focus:
@@ -2091,7 +2108,7 @@ class FilePane(Gtk.Box):
             return
         state = gesture.get_current_event_state()
         selection_mask = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
-        if _is_macos():
+        if is_macos():
             selection_mask |= Gdk.ModifierType.META_MASK
         if state is not None and state & selection_mask:
             return
@@ -2127,7 +2144,7 @@ class FilePane(Gtk.Box):
 
         single = selected_entries[0] if len(selected_entries) == 1 else None
         paste = (
-            _item(_("Paste"), "paste", "<Primary>v")
+            _item(_("Paste"), "paste", keys("<Primary>v"))
             if getattr(self, "_can_paste", False) else None
         )
         across = self._partner_visible()
@@ -2135,7 +2152,7 @@ class FilePane(Gtk.Box):
 
         if not selected_entries:
             _section(
-                _item(_("New Folder…"), "new_folder", "<Shift><Primary>n"),
+                _item(_("New Folder…"), "new_folder", keys("<Shift><Primary>n")),
                 _item(_("New File…"), "new_file"),
             )
             _section(
@@ -2145,7 +2162,7 @@ class FilePane(Gtk.Box):
             )
             _section(
                 paste,
-                _item(_("Select All"), "select_all", "<Primary>a")
+                _item(_("Select All"), "select_all", keys("<Primary>a"))
                 if getattr(self, "_entries", None) else None,
             )
         else:
@@ -2159,8 +2176,8 @@ class FilePane(Gtk.Box):
                 _item(_("Move to Other Pane"), "move_across", "<Shift>F6") if across else None,
             )
             _section(
-                _item(_("Cut"), "cut", "<Primary>x"),
-                _item(_("Copy"), "copy", "<Primary>c"),
+                _item(_("Cut"), "cut", keys("<Primary>x")),
+                _item(_("Copy"), "copy", keys("<Primary>c")),
                 paste,
             )
             # Rename is single-item only (no batch rename yet); Nautilus
@@ -2176,7 +2193,7 @@ class FilePane(Gtk.Box):
             )
 
         _section(_item(_("Copy Location"), "copy_location"))
-        _section(_item(_("Properties"), "properties", "<Primary>i"))
+        _section(_item(_("Properties"), "properties", keys("<Primary>i")))
         return menu
 
     def _partner_visible(self) -> bool:
@@ -2702,6 +2719,10 @@ class FilePane(Gtk.Box):
             # entries being deleted; keep them hidden until it completes.
             entries_list = [entry for entry in entries_list if entry.name not in held]
 
+        # Another listing takes the focused row away.
+        root = self.get_root()
+        focus = root.get_focus() if root is not None else None
+        on_files = focus is not None and focus.is_ancestor(self._stack)
         previous_path = self._current_path
         self._current_path = path
         self._set_current_pathbar_text(path)
@@ -2722,6 +2743,9 @@ class FilePane(Gtk.Box):
             elif self._entries:
                 self._scroll_to_position(0)
             self.emit("directory-shown", path)
+        if on_files:
+            self.focus_view()   # at once, for a key that comes now
+            GLib.idle_add(lambda: (self.focus_view(), False)[1])   # and once the rows are there
 
     def remove_cached_entries(self, names: Iterable[str], *, hold: bool = False) -> int:
         """Drop entries from the visible listing without a reload.
@@ -2981,7 +3005,7 @@ class FilePane(Gtk.Box):
         except Exception:
             return False, False
         primary_mask = Gdk.ModifierType.CONTROL_MASK
-        if _is_macos():
+        if is_macos():
             primary_mask |= Gdk.ModifierType.META_MASK | Gdk.ModifierType.SUPER_MASK
         return bool(state & primary_mask), bool(state & Gdk.ModifierType.SHIFT_MASK)
 
@@ -3204,6 +3228,7 @@ class FilePane(Gtk.Box):
             Gdk.ModifierType.CONTROL_MASK
             | Gdk.ModifierType.ALT_MASK
             | Gdk.ModifierType.SUPER_MASK
+            | primary_mask()
         ):
             return False
 

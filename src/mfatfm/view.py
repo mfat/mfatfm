@@ -35,6 +35,7 @@ from .common import FileEntry, OperationCancelled
 from .connect_dialog import ConnectDialog
 from .format_utils import filename_extension_offset, safe_display_text
 from .askpass import AskpassServer, default_server
+from .keys import is_macos, keys, text as key_text
 from .locations import (
     Location,
     Place,
@@ -356,7 +357,7 @@ class FileManagerView(Gtk.Box):
             self.actions.add_action(action)
             if accel and shortcuts:
                 controller.add_shortcut(Gtk.Shortcut.new(
-                    Gtk.ShortcutTrigger.parse_string(accel),
+                    Gtk.ShortcutTrigger.parse_string(keys(accel)),
                     Gtk.CallbackAction.new(lambda *_a, a=action: a.activate(None) or True),
                 ))
 
@@ -417,6 +418,7 @@ class FileManagerView(Gtk.Box):
             other.focus_view()
 
     def _show_shortcuts(self) -> None:
+        mac = is_macos()
         rows = (
             (_("Connect to Server"), "Ctrl+K"),
             (_("Copy to Other Pane"), "F6"),
@@ -426,16 +428,17 @@ class FileManagerView(Gtk.Box):
             (_("Swap Panes"), "Ctrl+U"),
             (_("Same Folder in Both Panes"), "Ctrl+Shift+U"),
             (_("Location Bar"), "Ctrl+L"),
-            (_("Back / Forward"), "Alt+Left / Alt+Right"),
-            (_("Parent Folder"), "Alt+Up / Backspace"),
+            (_("Back / Forward"), "Cmd+[ / Cmd+]" if mac else "Alt+Left / Alt+Right"),
+            (_("Parent Folder"), "Cmd+Up" if mac else "Alt+Up / Backspace"),
+            (_("Open"), "Enter / Cmd+Down" if mac else "Enter / Alt+Down"),
             (_("Home Folder"), "Alt+Home"),
             (_("Reload"), "F5 / Ctrl+R"),
-            (_("Show Hidden Files"), "Ctrl+H"),
+            (_("Show Hidden Files"), "Shift+Cmd+." if mac else "Ctrl+H"),
             (_("List / Grid View"), "Ctrl+1 / Ctrl+2"),
             (_("Zoom In / Out / Reset"), "Ctrl++ / Ctrl+- / Ctrl+0"),
             (_("New Folder"), "Ctrl+Shift+N"),
             (_("Rename"), "F2"),
-            (_("Move to Trash"), "Delete"),
+            (_("Move to Trash"), "Cmd+Delete" if mac else "Delete"),
             (_("Delete Permanently"), "Shift+Delete"),
             (_("Copy / Cut / Paste"), "Ctrl+C / Ctrl+X / Ctrl+V"),
             (_("Select Items Matching"), "Ctrl+S"),
@@ -445,9 +448,9 @@ class FileManagerView(Gtk.Box):
             (_("Close Window"), "Ctrl+W"),
         )
         group = Adw.PreferencesGroup()
-        for title, keys in rows:
+        for title, shown in rows:
             row = Adw.ActionRow(title=title)
-            label = Gtk.Label(label=keys)
+            label = Gtk.Label(label=key_text(shown))
             label.add_css_class("dim-label")
             row.add_suffix(label)
             group.add(row)
