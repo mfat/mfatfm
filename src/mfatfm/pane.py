@@ -42,6 +42,9 @@ logger = logging.getLogger(__name__)
 
 _TOAST_TEXT_LIMIT = 60
 
+# The stack's pages that are shown in place of the files.
+_OTHER_PAGES = ("load-error", "connecting", "not-shared")
+
 # Every live pane by id(), so a drop can find the pane a drag came from,
 # also when it came from another window.
 _PANES: "weakref.WeakValueDictionary[int, FilePane]" = weakref.WeakValueDictionary()
@@ -275,9 +278,15 @@ paned.fm-panes > separator {
         logger.debug("Browser card CSS install failed", exc_info=True)
 
 
+_WINDOWS_PATH = re.compile(r"^(?:[A-Za-z]:|\\\\)")
+
+
 def _normalize_dir(path: Optional[str]) -> str:
+    """For comparing: with "/" between folders, and Windows' in any case."""
     if not path:
         return ""
+    if _WINDOWS_PATH.match(path):
+        return path.replace("\\", "/").rstrip("/").casefold()
     stripped = path.rstrip("/")
     return stripped or "/"
 
@@ -300,6 +309,9 @@ def _child_toward(ancestor: Optional[str], descendant: Optional[str]) -> Optiona
     if not child.startswith(prefix):
         return None
     name = child[len(prefix):].split("/", 1)[0]
+    if name and _WINDOWS_PATH.match(descendant or ""):
+        # As it is written, not as it was compared.
+        name = descendant.replace("\\", "/")[len(prefix):].split("/", 1)[0]
     return name or None
 
 
@@ -555,6 +567,16 @@ class FilePane(Gtk.Box):
         error_buttons.append(self._error_home_button)
         error_box.append(error_buttons)
         self._stack.add_named(error_box, "load-error")
+
+        # In a sandbox: a folder that it was not given.
+        self._share_page = Adw.StatusPage(icon_name="folder-symbolic")
+        self._share_page.add_css_class("compact")
+        self._share_button = Gtk.Button(label=_("Choose Folder…"), halign=Gtk.Align.CENTER)
+        self._share_button.add_css_class("pill")
+        self._share_button.add_css_class("suggested-action")
+        self._share_page.set_child(self._share_button)
+        self._share_handler = 0
+        self._stack.add_named(self._share_page, "not-shared")
         self._load_error_path: Optional[str] = None
         self._pre_error_view: Optional[str] = None
 
@@ -882,6 +904,9 @@ class FilePane(Gtk.Box):
 
     def focus_view(self) -> None:
         """The keyboard to the files, on an item so that the arrows go on."""
+        if self._stack.get_visible_child_name() == "not-shared":
+            self._share_button.grab_focus()
+            return
         view = self._visible_view()
         if view is None:
             return
@@ -2672,10 +2697,27 @@ class FilePane(Gtk.Box):
             safe_display_text(message) or _("Failed to load directory")
         )
         current = self._stack.get_visible_child_name()
-        if current not in ("load-error", "connecting"):
+        if current not in _OTHER_PAGES:
             self._pre_error_view = current
         self._stack.set_visible_child_name("load-error")
         self._update_status_text()
+
+    def show_not_shared(self, path: str, text: str, choose) -> None:
+        """In place of the files: a button to choose the folder."""
+        self._load_error_path = path
+        self._share_page.set_title(_("This Folder Is Not Shared Yet"))
+        self._share_page.set_description(GLib.markup_escape_text(safe_display_text(text)))
+        if self._share_handler:
+            self._share_button.disconnect(self._share_handler)
+        self._share_handler = self._share_button.connect("clicked", choose)
+        current = self._stack.get_visible_child_name()
+        if current not in _OTHER_PAGES:
+            self._pre_error_view = current
+        self._stack.set_visible_child_name("not-shared")
+        self._set_current_pathbar_text(path)
+        self._update_status_text()
+        if self.has_css_class("fm-pane-active"):
+            self._share_button.grab_focus()
 
     def show_connecting(self, message: str, *, cancellable: bool = True) -> None:
         """Show a spinner + status message while connecting."""
@@ -2684,7 +2726,7 @@ class FilePane(Gtk.Box):
         )
         self._cancel_connect_button.set_visible(cancellable)
         current = self._stack.get_visible_child_name()
-        if current not in ("load-error", "connecting"):
+        if current not in _OTHER_PAGES:
             self._pre_error_view = current
         self._stack.set_visible_child_name("connecting")
         self._update_status_text()
@@ -2695,7 +2737,7 @@ class FilePane(Gtk.Box):
             self._connecting_label.set_text(safe_display_text(message))
 
     def _clear_load_error(self) -> None:
-        if self._stack.get_visible_child_name() in ("load-error", "connecting"):
+        if self._stack.get_visible_child_name() in _OTHER_PAGES:
             self._stack.set_visible_child_name(self._pre_error_view or self.toolbar._current_view)
         self._load_error_path = None
 
@@ -2826,7 +2868,7 @@ class FilePane(Gtk.Box):
         self._raw_entries = [
             entry
             for entry in self._cached_entries
-            if self._show_hidden or not entry.name.startswith(".")
+            if self._show_hidden or not entry.is_hidden
         ]
         name_filter = getattr(self, "_name_filter", "")
         if name_filter:
@@ -2970,7 +3012,7 @@ class FilePane(Gtk.Box):
         paths = [self.path_for(entry) for entry in drag_entries]
         if not self._is_remote:
             # Other apps (Nautilus, editors, browsers) take local files.
-            files = [Gio.File.new_for_path(path) for path in paths]
+            files = [Gio.File.new_for_path(self.backend.file_path(path)) for path in paths]
             providers.append(
                 Gdk.ContentProvider.new_for_value(Gdk.FileList.new_from_list(files))
             )
@@ -3161,7 +3203,7 @@ class FilePane(Gtk.Box):
         controls.back_button.set_sensitive(len(self._history) > 1)
         controls.forward_button.set_sensitive(bool(self._forward_history))
 
-    def show_toast(self, text: str, timeout: int = -1) -> None:
+    def show_toast(self, text: str, timeout: int = -1, *, button: str = "", action=None) -> None:
         """Show a toast; messages too long for a toast escalate to an alert."""
         # Messages routinely embed a filename or path, which on the local side
         # may not be valid UTF-8; GTK refuses to encode those.
@@ -3176,6 +3218,9 @@ class FilePane(Gtk.Box):
         toast = Adw.Toast.new(text)
         # Names and messages can come from a server: never Pango markup.
         toast.set_use_markup(False)
+        if button:
+            toast.set_button_label(button)
+            toast.connect("button-clicked", action)
         if timeout >= 0:
             toast.set_timeout(timeout)
         self._overlay.add_toast(toast)

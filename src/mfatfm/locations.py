@@ -14,6 +14,7 @@ import os
 import re
 from typing import List, Optional, Tuple, Union
 from urllib.parse import quote, unquote, urlsplit
+from urllib.request import url2pathname
 
 _URI_SCHEMES = ("sftp", "ssh")
 
@@ -117,6 +118,7 @@ def parse_uri(text: str) -> Optional[Location]:
     )
 
 
+_DRIVE_RE = re.compile(r"^[A-Za-z]:(?:[/\\]|$)")
 _SCP_RE = re.compile(r"^(?:(?P<user>[^@/\s]+)@)?(?P<host>\[[^\]]+\]|[^:/\s\[\]]+):(?P<path>.*)$")
 
 
@@ -132,7 +134,9 @@ def parse_location(text: str, known_hosts: Optional[List[str]] = None) -> Locati
     if uri is not None:
         return uri
     if text.startswith("file://"):
-        return Location(path=unquote(urlsplit(text).path) or "/")
+        return Location(path=url2pathname(urlsplit(text).path) or os.sep)
+    if os.name == "nt" and _DRIVE_RE.match(text):
+        return Location(path=text)   # not a server called C
     match = _SCP_RE.match(text)
     if match and not text.startswith(("/", "~", ".")):
         user, host = match.group("user"), match.group("host")
@@ -228,9 +232,19 @@ class Place:
     icon_name: str
 
 
+def _drives() -> List[str]:
+    """Windows' drives, such as "C:\\"."""
+    listed = getattr(os, "listdrives", None)   # Python 3.12
+    if listed is not None:
+        return listed()
+    return [f"{letter}:\\" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{letter}:\\")]
+
+
 def standard_places() -> List[Place]:
     """Home and the XDG user folders that exist."""
     from gettext import gettext as _
+
+    from .backends.portal import is_sandboxed
 
     from gi.repository import GLib
 
@@ -248,7 +262,12 @@ def standard_places() -> List[Place]:
         path = GLib.get_user_special_dir(directory)
         if path and os.path.isdir(path) and os.path.normpath(path) != home:
             places.append(Place(os.path.basename(path), path, icon))
-    places.append(Place(_("Computer"), "/", "drive-harddisk-symbolic"))
+    if is_sandboxed():
+        pass   # what "/" is there is not this computer's
+    elif os.name == "nt":
+        places.extend(Place(drive.rstrip("\\"), drive, "drive-harddisk-symbolic") for drive in _drives())
+    else:
+        places.append(Place(_("Computer"), "/", "drive-harddisk-symbolic"))
     return places
 
 

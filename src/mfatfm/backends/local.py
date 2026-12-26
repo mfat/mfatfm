@@ -11,6 +11,8 @@ from ..common import EntryStat, FileEntry
 from .base import Backend, ProgressCallback
 
 _COPY_CHUNK = 1024 * 1024
+# Hidden, or the system's own.
+_HIDDEN = _stat.FILE_ATTRIBUTE_HIDDEN | _stat.FILE_ATTRIBUTE_SYSTEM
 
 
 def _entry_stat(st: os.stat_result, *, is_symlink: bool = False) -> EntryStat:
@@ -49,9 +51,10 @@ class LocalBackend(Backend):
     def normalize(self, path: Optional[str]) -> str:
         path = os.path.expanduser(path or "~")
         if path.startswith("file://"):
-            from urllib.parse import unquote, urlsplit
+            from urllib.parse import urlsplit
+            from urllib.request import url2pathname
 
-            path = unquote(urlsplit(path).path) or "/"
+            path = url2pathname(urlsplit(path).path) or os.sep
         return os.path.normpath(os.path.abspath(path))
 
     def dirname(self, path: str) -> str:
@@ -83,6 +86,7 @@ class LocalBackend(Backend):
                             modified=st.st_mtime or 0.0,
                             mode=st.st_mode,
                             is_symlink=is_symlink,
+                            hidden=bool(getattr(st, "st_file_attributes", 0) & _HIDDEN),
                         )
                     )
                 except OSError:

@@ -630,5 +630,5 @@ class PropertiesDialog(Adw.Dialog):
         present_error_alert(self, text)
 
     def _on_open_parent(self, *_) -> None:
-        launcher = Gtk.FileLauncher.new(Gio.File.new_for_path(self._paths[0]))
+        launcher = Gtk.FileLauncher.new(Gio.File.new_for_path(self._backend.file_path(self._paths[0])))
         launcher.open_containing_folder(self.get_root(), None, None, None)

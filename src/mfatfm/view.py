@@ -30,7 +30,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
-from .backends import Backend, LocalBackend
+from .backends import Backend, NotShared, PortalBackend, local_backend, path_inside
 from .common import FileEntry, OperationCancelled
 from .connect_dialog import ConnectDialog
 from .format_utils import filename_extension_offset, safe_display_text
@@ -150,6 +150,8 @@ class FileManagerView(Gtk.Box):
     :param open_terminal: opens a terminal at a :class:`~mfatfm.Location`,
         for the panes' Open in Terminal, which servers then have too.
         Default: a terminal application, for this computer only.
+    :param servers: offer servers, over ssh. Default: not on Windows, where
+        ssh cannot ask for a password through this yet.
     :param shortcuts: install the view's own keys (Ctrl+K, F3, F7, Ctrl+U).
 
     Signals: ``title-changed(title, subtitle)`` for the active pane's
@@ -172,14 +174,18 @@ class FileManagerView(Gtk.Box):
         prompt_handler: Optional[PromptHandler] = None,
         askpass=_DEFAULT,
         open_terminal: Optional[Callable[[Location], None]] = None,
+        servers: bool = os.name != "nt",
         shortcuts: bool = True,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        self._askpass: Optional[AskpassServer] = default_server() if askpass is _DEFAULT else askpass
+        self._servers = servers
+        if askpass is _DEFAULT:
+            askpass = default_server() if servers else None
+        self._askpass: Optional[AskpassServer] = askpass
         self._connection_factory = connection_factory
         self._prompt_handler = prompt_handler
         self._terminal_opener = open_terminal
-        self._local = LocalBackend()
+        self._local = local_backend()
         self._connections: Dict[str, Backend] = {}
         # Backends the host handed in: never closed by the view.
         self._external: Set[int] = set()
@@ -264,6 +270,7 @@ class FileManagerView(Gtk.Box):
 
         self._open_location(self._left, self._as_location(left))
         self._open_location(self._right, self._as_location(right))
+        self._set_active(self._left)
         GLib.idle_add(lambda: self._left.focus_view() or False)
 
     # -- public API --------------------------------------------------------
@@ -361,7 +368,8 @@ class FileManagerView(Gtk.Box):
                     Gtk.CallbackAction.new(lambda *_a, a=action: a.activate(None) or True),
                 ))
 
-        add("connect", self.show_connect_dialog, "<primary>k")
+        if self._servers:
+            add("connect", self.show_connect_dialog, "<primary>k")
         add("swap-panes", self._swap_panes, "<primary>u")
         add("same-location", self._same_location, "<primary><shift>u")
         add("focus-other-pane", self._focus_other_pane, "F7")
@@ -667,6 +675,13 @@ class FileManagerView(Gtk.Box):
         add_heading(_("This Computer"))
         for place in standard_places():
             add_item(place.label, place.icon_name, self._place_opener(pane, place))
+        if isinstance(self._local, PortalBackend):
+            for path in self._local.shared_folders():
+                if path == self._local.home():
+                    continue   # listed already
+                add_item(self._local.basename(path) or path, "folder-symbolic", self._place_opener(pane, Place("", path, "")))
+            add_item(_("Choose Folder…"), "folder-open-symbolic",
+                     lambda: self.choose_shared_folder(pane, self._local.home()))
         bookmarks = gtk_bookmarks()
         local_marks = [p for p in bookmarks if isinstance(p.location, str)]
         remote_marks = [p for p in bookmarks if not isinstance(p.location, str)]
@@ -675,8 +690,21 @@ class FileManagerView(Gtk.Box):
             for place in local_marks:
                 add_item(place.label, place.icon_name, self._place_opener(pane, place))
 
-        servers: List[Place] = list(remote_marks)
-        seen = {place.location.target.key for place in remote_marks}
+        if self._servers:
+            self._add_servers(pane, remote_marks, add_heading, add_item)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_propagate_natural_height(True)
+        scrolled.set_propagate_natural_width(True)
+        scrolled.set_max_content_height(560)
+        scrolled.set_child(box)
+        popover.set_child(scrolled)
+        button.set_popover(popover)
+
+    def _add_servers(self, pane: FilePane, bookmarks: List[Place], add_heading, add_item) -> None:
+        servers: List[Place] = list(bookmarks)
+        seen = {place.location.target.key for place in bookmarks}
         for uri in get_settings().recent_servers():
             try:
                 location = parse_uri(uri)
@@ -697,15 +725,6 @@ class FileManagerView(Gtk.Box):
             add_item(place.label, place.icon_name, self._place_opener(pane, place))
         add_item(_("Connect to Server…"), "list-add-symbolic", lambda: self.show_connect_dialog(pane))
 
-        scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scrolled.set_propagate_natural_height(True)
-        scrolled.set_propagate_natural_width(True)
-        scrolled.set_max_content_height(560)
-        scrolled.set_child(box)
-        popover.set_child(scrolled)
-        button.set_popover(popover)
-
     def _place_opener(self, pane: FilePane, place: Place):
         location = place.location
         if isinstance(location, str):
@@ -722,6 +741,10 @@ class FileManagerView(Gtk.Box):
         self._set_active(pane)
         if location.target is None:
             self._show_backend(pane, self._local, location.path)
+            return
+        if not self._servers:
+            pane.show_toast(_("Servers cannot be opened here"))
+            pane._set_current_pathbar_text(pane.current_path)
             return
         key = location.target.key
         backend = self._connections.get(key)
@@ -1008,6 +1031,10 @@ class FileManagerView(Gtk.Box):
             message = _("The connection to {host} was lost.").format(host=backend.display_name)
             pane.show_load_error(path, message)
             return
+        if isinstance(error, NotShared):
+            if not quiet:
+                self._offer_folder(pane, error.path)
+            return
         if isinstance(error, NotADirectoryError):
             message = _("“{path}” is not a folder").format(path=path)
         elif isinstance(error, FileNotFoundError):
@@ -1018,12 +1045,51 @@ class FileManagerView(Gtk.Box):
             message = _("Could not open “{path}”: {error}").format(path=path, error=_error_text(error))
         if quiet and pane.current_path:
             return
-        if pane.current_path and pane._stack.get_visible_child_name() not in ("load-error", "connecting"):
+        if pane.current_path and pane._stack.get_visible_child_name() not in ("load-error", "connecting", "not-shared"):
             # Keep showing the folder we are in; just say why we did not move.
             pane.show_toast(message)
             pane._set_current_pathbar_text(pane.current_path)
             return
         pane.show_load_error(path, message)
+
+    # -- folders a sandbox is given ----------------------------------------
+
+    def _offer_folder(self, pane: FilePane, path: str) -> None:
+        """*path* is not shared with this application: the user can."""
+        name = pane.backend.basename(path)
+
+        def choose(*_args) -> None:
+            self.choose_shared_folder(pane, path)
+
+        if pane.current_path:
+            # Still in a folder: it stays.
+            pane.show_toast(_("“{name}” is not shared yet").format(name=name), button=_("Choose Folder…"), action=choose)
+            pane._set_current_pathbar_text(pane.current_path)
+        else:
+            pane.show_not_shared(path, _("Choose “{name}”, or a folder above it, to see it here").format(name=name), choose)
+
+    def choose_shared_folder(self, pane: FilePane, wanted: str) -> None:
+        dialog = Gtk.FileDialog(title=_("Choose Folder"), initial_folder=Gio.File.new_for_path(wanted))
+
+        def chosen(dialog, result) -> None:
+            try:
+                folder = dialog.select_folder_finish(result).get_path()
+            except GLib.Error:
+                return   # cancelled
+            self.folder_shared(pane, folder, wanted)
+
+        dialog.select_folder(self.get_root(), None, chosen)
+
+    def folder_shared(self, pane: FilePane, folder: Optional[str], wanted: str) -> None:
+        """The chooser gave *folder*: *wanted*, one above it, or another."""
+        if not folder or not isinstance(self._local, PortalBackend) or self._closing:
+            return
+        try:
+            real = self._local.share(folder)
+        except OSError as error:
+            pane.show_toast(_("Could not open “{path}”: {error}").format(path=folder, error=_error_text(error)))
+            return
+        self.load_directory(pane, wanted if path_inside(real, wanted) else real)
 
     def _start_count_pass(self, pane: FilePane, path: str, entries: List[FileEntry]) -> None:
         """Count each folder's items off the main thread.
@@ -1063,8 +1129,8 @@ class FileManagerView(Gtk.Box):
         if pane.backend.is_remote:
             return
         try:
-            monitor = Gio.File.new_for_path(path).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
-        except GLib.Error as exc:
+            monitor = Gio.File.new_for_path(pane.backend.file_path(path)).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        except (GLib.Error, OSError) as exc:
             logger.debug("Cannot watch %s: %s", path, exc)
             return
 
@@ -1158,7 +1224,7 @@ class FileManagerView(Gtk.Box):
             text = "\n".join(pane.backend.location_uri(pane.path_for(entry)) for entry in entries)
             provider = Gdk.ContentProvider.new_for_value(text)
         else:
-            files = [Gio.File.new_for_path(pane.path_for(entry)) for entry in entries]
+            files = [Gio.File.new_for_path(pane.backend.file_path(pane.path_for(entry))) for entry in entries]
             uris = [gfile.get_uri() for gfile in files]
             gnome = ("cut" if move else "copy") + "\n" + "\n".join(uris)
             provider = Gdk.ContentProvider.new_union([
@@ -1465,8 +1531,10 @@ class FileManagerView(Gtk.Box):
         dialog.set_default_response("ok")
         dialog.set_close_response("cancel")
 
+        separators = set("/\\") if os.name == "nt" else {"/"}
+
         def _valid(text: str) -> bool:
-            return bool(text.strip()) and "/" not in text and text not in (".", "..")
+            return bool(text.strip()) and not separators.intersection(text) and text not in (".", "..")
 
         entry.connect("changed", lambda e: dialog.set_response_enabled("ok", _valid(e.get_text())))
         dialog.set_response_enabled("ok", _valid(initial))
@@ -1657,7 +1725,7 @@ class FileManagerView(Gtk.Box):
         backend = pane.backend
         path = pane.path_for(entry)
         if not backend.is_remote:
-            self._launch(path, choose=choose)
+            self._launch(backend.file_path(path), choose=choose)
             return
         self._open_remote_copy(backend, path, entry)
 
@@ -1815,7 +1883,7 @@ class FileManagerView(Gtk.Box):
 
     def _open_in_files(self, path: str) -> None:
         if path:
-            Gtk.FileLauncher.new(Gio.File.new_for_path(path)).launch(self.get_root(), None, None)
+            Gtk.FileLauncher.new(Gio.File.new_for_path(self._local.file_path(path))).launch(self.get_root(), None, None)
 
     # -- shutting down ----------------------------------------------------
 

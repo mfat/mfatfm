@@ -22,6 +22,11 @@ class FileEntry:
     item_count: Optional[int] = None  # Number of items in directory (for folders only)
     mode: Optional[int] = None  # Type and permission bits when the listing has them
     is_symlink: bool = False
+    hidden: bool = False  # Marked so, as Windows does, whatever its name
+
+    @property
+    def is_hidden(self) -> bool:
+        return self.hidden or self.name.startswith(".")
 
 
 @dataclasses.dataclass

@@ -36,6 +36,11 @@ class Settings:
         except (OSError, ValueError) as exc:
             logger.warning("Ignoring unreadable settings %s: %s", self._path, exc)
 
+    @property
+    def folder(self) -> str:
+        """Where the settings are kept, for what is kept beside them."""
+        return os.path.dirname(self._path)
+
     def get(self, key: str, default: Any = None) -> Any:
         return self._data.get(key, default)
 

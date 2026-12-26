@@ -154,7 +154,7 @@ def default_server() -> Optional[AskpassServer]:
         if _default is None:
             try:
                 _default = AskpassServer()
-            except OSError as exc:
+            except (OSError, AttributeError) as exc:   # Python on Windows has no such sockets
                 logger.warning("Password prompts are unavailable: %s", exc)
                 return None
             import atexit

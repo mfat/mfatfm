@@ -57,6 +57,10 @@ class Backend:
         """A string the user could type to come back to *path*."""
         return path
 
+    def file_path(self, path: str) -> str:
+        """*path* of a local backend for other applications and GIO."""
+        return path
+
     # -- lifecycle -------------------------------------------------------
 
     def connect(self, env=None) -> None:
